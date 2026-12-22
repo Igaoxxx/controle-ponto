@@ -214,7 +214,15 @@ const TimesheetControl = () => {
         .select('entries, hours_goal, dark_mode, activity_reports_enabled')
         .eq('user_id', session.user.id)
         .maybeSingle();
-      if (error) console.error('Erro ao carregar dados', error);
+      if (error) {
+        console.error('Erro ao carregar dados', error);
+        // Não libera o salvamento automático quando a leitura falhou — salvar
+        // agora gravaria o estado local (ainda vazio/desatualizado) por cima
+        // dos dados reais no banco. Mantém isInitialLoad travado até uma
+        // leitura bem-sucedida.
+        setCloudDataLoaded(true);
+        return;
+      }
       if (data) {
         if (data.entries) setEntries(data.entries.map(normalizeEntry));
         if (data.hours_goal) setHoursGoal(data.hours_goal);
