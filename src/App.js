@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { supabase } from './supabaseClient';
-import { Plus, Trash2, Calendar, Save, Edit2, X, Target, RefreshCw, CheckCircle, Moon, Sun, Clock, Menu, Home, FileText, Download, ChevronLeft, Utensils, Info, LogOut, Eraser, Calculator, ChevronRight, Minus } from 'lucide-react';
+import { Plus, Trash2, Calendar, Save, Edit2, X, Target, RefreshCw, CheckCircle, Moon, Sun, Clock, Menu, Home, FileText, Download, ChevronLeft, Utensils, Info, LogOut, Eraser, Calculator, ChevronRight, Minus, ClipboardList } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -123,6 +123,7 @@ const TimesheetControl = () => {
   const [editingIndex, setEditingIndex] = useState(null);
   const [hoursGoal, setHoursGoal] = useState({ total: 0, deadline: '', hoursPaid: 0 });
   const [darkMode, setDarkMode] = useState(true);
+  const [activityReportsEnabled, setActivityReportsEnabled] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState('home');
   const [reportMonth, setReportMonth] = useState(new Date().toISOString().slice(0, 7));
@@ -204,7 +205,7 @@ const TimesheetControl = () => {
     const loadData = async () => {
       const { data, error } = await supabase
         .from('timesheet_data')
-        .select('entries, hours_goal, dark_mode')
+        .select('entries, hours_goal, dark_mode, activity_reports_enabled')
         .eq('user_id', session.user.id)
         .maybeSingle();
       if (error) console.error('Erro ao carregar dados', error);
@@ -212,6 +213,7 @@ const TimesheetControl = () => {
         if (data.entries) setEntries(data.entries.map(normalizeEntry));
         if (data.hours_goal) setHoursGoal(data.hours_goal);
         if (data.dark_mode !== null) setDarkMode(data.dark_mode);
+        setActivityReportsEnabled(!!data.activity_reports_enabled);
       }
       isInitialLoad.current = false;
       setCloudDataLoaded(true);
@@ -227,12 +229,105 @@ const TimesheetControl = () => {
         entries,
         hours_goal: hoursGoal,
         dark_mode: darkMode,
+        activity_reports_enabled: activityReportsEnabled,
         updated_at: new Date().toISOString(),
       });
       if (error) console.error('Erro ao salvar dados', error);
     };
     saveData();
-  }, [entries, hoursGoal, darkMode, session]);
+  }, [entries, hoursGoal, darkMode, activityReportsEnabled, session]);
+
+  // ── Relatório de Atividades (recurso opcional, por usuário) ────────────────
+  const [activityMonth, setActivityMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [activityOsNumber, setActivityOsNumber] = useState('');
+  const [activitySeiProcess, setActivitySeiProcess] = useState('');
+  const [activitySubjects, setActivitySubjects] = useState([]);
+  const [activityDailyEntries, setActivityDailyEntries] = useState([]);
+  const [newSubjectInput, setNewSubjectInput] = useState('');
+  const isActivityInitialLoad = useRef(true);
+
+  useEffect(() => {
+    if (!session || !activityReportsEnabled) return;
+    isActivityInitialLoad.current = true;
+    const loadActivity = async () => {
+      const { data, error } = await supabase
+        .from('activity_reports')
+        .select('os_number, sei_process, subjects, daily_entries')
+        .eq('user_id', session.user.id)
+        .eq('month', activityMonth)
+        .maybeSingle();
+      if (error) console.error('Erro ao carregar relatório de atividades', error);
+      setActivityOsNumber(data?.os_number || '');
+      setActivitySeiProcess(data?.sei_process || '');
+      setActivitySubjects(data?.subjects || []);
+      setActivityDailyEntries(data?.daily_entries || []);
+      isActivityInitialLoad.current = false;
+    };
+    loadActivity();
+  }, [session, activityReportsEnabled, activityMonth]);
+
+  useEffect(() => {
+    if (isActivityInitialLoad.current || !session || !activityReportsEnabled) return;
+    const saveActivity = async () => {
+      const { error } = await supabase.from('activity_reports').upsert({
+        user_id: session.user.id,
+        month: activityMonth,
+        os_number: activityOsNumber,
+        sei_process: activitySeiProcess,
+        subjects: activitySubjects,
+        daily_entries: activityDailyEntries,
+        updated_at: new Date().toISOString(),
+      });
+      if (error) console.error('Erro ao salvar relatório de atividades', error);
+    };
+    saveActivity();
+  }, [activityOsNumber, activitySeiProcess, activitySubjects, activityDailyEntries, session, activityReportsEnabled, activityMonth]);
+
+  const activitySubjectCounts = useMemo(() => {
+    const counts = {};
+    activitySubjects.forEach(s => { counts[s] = 0; });
+    activityDailyEntries.forEach(e => {
+      if (e.subject && counts[e.subject] !== undefined) counts[e.subject] += 1;
+    });
+    return counts;
+  }, [activitySubjects, activityDailyEntries]);
+
+  const getActivityEntry = (day, period) =>
+    activityDailyEntries.find(e => e.day === day && e.period === period) || { startTime: '', endTime: '', subject: '', description: '' };
+
+  const updateActivityEntry = (day, period, field, value) => {
+    setActivityDailyEntries(prev => {
+      const idx = prev.findIndex(e => e.day === day && e.period === period);
+      if (idx === -1) {
+        return [...prev, { day, period, startTime: '', endTime: '', subject: '', description: '', [field]: value }];
+      }
+      const updated = [...prev];
+      updated[idx] = { ...updated[idx], [field]: value };
+      return updated;
+    });
+  };
+
+  const addActivitySubject = () => {
+    const name = newSubjectInput.trim();
+    if (!name || activitySubjects.includes(name)) return;
+    setActivitySubjects(prev => [...prev, name]);
+    setNewSubjectInput('');
+  };
+
+  const removeActivitySubject = (name) => {
+    setActivitySubjects(prev => prev.filter(s => s !== name));
+    setActivityDailyEntries(prev => prev.map(e => e.subject === name ? { ...e, subject: '' } : e));
+  };
+
+  const getDaysInActivityMonth = (monthStr) => {
+    const [y, m] = monthStr.split('-').map(Number);
+    return new Date(y, m, 0).getDate();
+  };
+
+  const activityMonthLabel = useMemo(() => {
+    const [y, m] = activityMonth.split('-').map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+  }, [activityMonth]);
 
   const formatHoursMinutes = (h) => {
     if (h === 0) return '0h00m';
@@ -710,6 +805,72 @@ const TimesheetControl = () => {
     doc.save(`ponto_${year}_${month}.pdf`);
   };
 
+  // ── Relatório de Atividades: dados e exportação ─────────────────────────
+  const getActivityReportRows = () => {
+    const daysInMonth = getDaysInActivityMonth(activityMonth);
+    const rows = [];
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateStr = `${activityMonth}-${String(day).padStart(2, '0')}`;
+      const weekday = getDayOfWeek(dateStr);
+      const dow = new Date(dateStr + 'T12:00:00').getDay();
+      if (dow === 0 || dow === 6) {
+        rows.push([day, weekday, '-', '-', '-', '-', dow === 0 ? 'Domingo' : 'Sábado']);
+        continue;
+      }
+      ['manha', 'tarde'].forEach(period => {
+        const e = getActivityEntry(day, period);
+        rows.push([
+          day, weekday, period === 'manha' ? 'Manhã' : 'Tarde',
+          e.startTime || '-', e.endTime || '-', e.subject || '-', e.description || '-'
+        ]);
+      });
+    }
+    return rows;
+  };
+
+  const exportActivityToCSV = () => {
+    const rows = getActivityReportRows();
+    const headers = ['Dia', 'Dia da Semana', 'Período', 'Início', 'Fim', 'Assunto', 'Atividades'];
+    const metaLines = [
+      ['Relatório de Atividades'],
+      [`Mês: ${activityMonthLabel}`],
+      [`OS: ${activityOsNumber || '-'}`],
+      [`Processo SEI: ${activitySeiProcess || '-'}`],
+      [''],
+    ];
+    const csv = [...metaLines, headers, ...rows]
+      .map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `atividades_${activityMonth}.csv`;
+    link.click();
+  };
+
+  const exportActivityToPDF = () => {
+    const rows = getActivityReportRows();
+    const doc = new jsPDF({ orientation: 'landscape' });
+
+    doc.setFontSize(16);
+    doc.text('Relatório de Atividades', 14, 16);
+    doc.setFontSize(11);
+    doc.setTextColor(100);
+    doc.text(`Mês: ${activityMonthLabel}`, 14, 23);
+    doc.text(`OS: ${activityOsNumber || '-'}     Processo SEI: ${activitySeiProcess || '-'}`, 14, 29);
+
+    autoTable(doc, {
+      startY: 34,
+      head: [['Dia', 'Dia da Semana', 'Período', 'Início', 'Fim', 'Assunto', 'Atividades']],
+      body: rows,
+      styles: { fontSize: 8, cellWidth: 'wrap' },
+      columnStyles: { 6: { cellWidth: 100 } },
+      headStyles: { fillColor: [147, 51, 234] },
+    });
+
+    doc.save(`atividades_${activityMonth}.pdf`);
+  };
+
   // Mês atual formatado para exibição
   const currentMonthLabel = new Date().toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
 
@@ -1185,10 +1346,162 @@ const TimesheetControl = () => {
     </div>
   );
 
+  const renderActivityReportPage = () => {
+    const daysInMonth = getDaysInActivityMonth(activityMonth);
+    const days = Array.from({ length: daysInMonth }, (_, i) => i + 1);
+
+    return (
+      <div className="space-y-6">
+        <div className={`p-6 rounded-2xl shadow-lg border ${darkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-slate-200'}`}>
+          <div className={`flex items-center gap-3 mb-6 pb-4 border-b ${darkMode ? 'border-gray-700' : 'border-slate-200'}`}>
+            <div className={`p-2 rounded-lg ${darkMode ? 'bg-purple-900/50' : 'bg-purple-100'}`}>
+              <ClipboardList className={darkMode ? "text-purple-400" : "text-purple-600"} size={24} />
+            </div>
+            <div>
+              <h2 className="text-xl font-bold">Relatório de Atividades</h2>
+              <p className={`text-sm ${darkMode ? 'text-gray-400' : 'text-slate-500'}`}>Registro diário opcional, salvo separadamente por mês</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div>
+              <label htmlFor="activity-month" className={`block text-xs font-bold uppercase mb-1 ${darkMode ? 'text-gray-400' : 'text-slate-400'}`}>Mês</label>
+              <input id="activity-month" type="month"
+                className={`w-full rounded-lg p-3 border ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-slate-300'}`}
+                value={activityMonth} onChange={e => setActivityMonth(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="activity-os" className={`block text-xs font-bold uppercase mb-1 ${darkMode ? 'text-gray-400' : 'text-slate-400'}`}>Número da OS</label>
+              <input id="activity-os" type="text" placeholder="Ex: 013-2026"
+                className={`w-full rounded-lg p-3 border ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-slate-300'}`}
+                value={activityOsNumber} onChange={e => setActivityOsNumber(e.target.value)} />
+            </div>
+            <div className="md:col-span-2">
+              <label htmlFor="activity-sei" className={`block text-xs font-bold uppercase mb-1 ${darkMode ? 'text-gray-400' : 'text-slate-400'}`}>Processo SEI</label>
+              <input id="activity-sei" type="text" placeholder="Ex: 00000.000000/2026-00"
+                className={`w-full rounded-lg p-3 border ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-slate-300'}`}
+                value={activitySeiProcess} onChange={e => setActivitySeiProcess(e.target.value)} />
+            </div>
+          </div>
+
+          <div className="flex gap-3 mt-4">
+            <button onClick={exportActivityToCSV}
+              className={`flex-1 p-3 rounded-lg font-bold flex items-center justify-center gap-2 ${darkMode ? 'bg-green-700 hover:bg-green-600' : 'bg-green-600 hover:bg-green-700'} text-white transition-colors`}>
+              <Download size={20} /> Exportar CSV
+            </button>
+            <button onClick={exportActivityToPDF}
+              className={`flex-1 p-3 rounded-lg font-bold flex items-center justify-center gap-2 ${darkMode ? 'bg-red-700 hover:bg-red-600' : 'bg-red-600 hover:bg-red-700'} text-white transition-colors`}>
+              <Download size={20} /> Exportar PDF
+            </button>
+          </div>
+        </div>
+
+        <div className={`p-6 rounded-2xl shadow-lg border ${darkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-slate-200'}`}>
+          <h3 className="text-lg font-bold mb-4">Assuntos</h3>
+          <div className="flex gap-2 mb-4">
+            <label htmlFor="activity-new-subject" className="sr-only">Novo assunto</label>
+            <input id="activity-new-subject" type="text" placeholder="Nome do assunto"
+              value={newSubjectInput} onChange={e => setNewSubjectInput(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addActivitySubject(); } }}
+              className={`flex-1 rounded-lg p-2.5 border ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-slate-300'}`} />
+            <button type="button" onClick={addActivitySubject}
+              className={`px-4 rounded-lg font-bold flex items-center gap-1.5 ${darkMode ? 'bg-purple-700 hover:bg-purple-600' : 'bg-purple-600 hover:bg-purple-700'} text-white`}>
+              <Plus size={16} /> Adicionar
+            </button>
+          </div>
+          {activitySubjects.length === 0 ? (
+            <p className={`text-sm ${darkMode ? 'text-gray-400' : 'text-slate-500'}`}>Nenhum assunto cadastrado ainda. Adicione acima — eles aparecerão como opções na grade diária.</p>
+          ) : (
+            <div className="space-y-2">
+              {activitySubjects.map(subject => (
+                <div key={subject} className={`flex items-center justify-between gap-3 p-2.5 rounded-lg ${darkMode ? 'bg-gray-900/50' : 'bg-slate-50'}`}>
+                  <span className="text-sm">{subject}</span>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <span className={`text-xs font-bold px-2 py-1 rounded-full ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-slate-200 text-slate-600'}`}>
+                      {activitySubjectCounts[subject] || 0}x
+                    </span>
+                    <button type="button" onClick={() => removeActivitySubject(subject)} aria-label={`Remover assunto ${subject}`}
+                      className={`p-1.5 rounded-lg ${darkMode ? 'text-gray-400 hover:bg-gray-700' : 'text-slate-400 hover:bg-slate-100'}`}>
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className={`p-6 rounded-2xl shadow-lg border ${darkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-slate-200'}`}>
+          <h3 className="text-lg font-bold mb-4 capitalize">Atividades Diárias — {activityMonthLabel}</h3>
+          <div className="space-y-3">
+            {days.map(day => {
+              const dateStr = `${activityMonth}-${String(day).padStart(2, '0')}`;
+              const weekday = getDayOfWeek(dateStr);
+              const dow = new Date(dateStr + 'T12:00:00').getDay();
+              const isWeekend = dow === 0 || dow === 6;
+
+              return (
+                <div key={day} className={`rounded-xl border overflow-hidden ${darkMode ? 'border-gray-700' : 'border-slate-200'}`}>
+                  <div className={`px-4 py-2 text-xs font-bold uppercase flex items-center justify-between ${darkMode ? 'bg-gray-900/50 text-gray-400' : 'bg-slate-50 text-slate-500'}`}>
+                    <span>Dia {day} — {weekday}</span>
+                    {isWeekend && <span>{dow === 0 ? 'Domingo' : 'Sábado'}</span>}
+                  </div>
+                  {!isWeekend && (
+                    <div className="p-4 space-y-4">
+                      {['manha', 'tarde'].map(period => {
+                        const entry = getActivityEntry(day, period);
+                        const idBase = `activity-${day}-${period}`;
+                        return (
+                          <div key={period} className="grid grid-cols-1 md:grid-cols-5 gap-3">
+                            <div className={`text-xs font-bold uppercase self-center ${darkMode ? 'text-gray-400' : 'text-slate-400'}`}>
+                              {period === 'manha' ? 'Manhã' : 'Tarde'}
+                            </div>
+                            <div>
+                              <label htmlFor={`${idBase}-start`} className="sr-only">Início ({period === 'manha' ? 'manhã' : 'tarde'}, dia {day})</label>
+                              <input id={`${idBase}-start`} type="time" value={entry.startTime}
+                                onChange={e => updateActivityEntry(day, period, 'startTime', e.target.value)}
+                                className={`w-full rounded-lg p-2 border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-slate-300'}`} />
+                            </div>
+                            <div>
+                              <label htmlFor={`${idBase}-end`} className="sr-only">Fim ({period === 'manha' ? 'manhã' : 'tarde'}, dia {day})</label>
+                              <input id={`${idBase}-end`} type="time" value={entry.endTime}
+                                onChange={e => updateActivityEntry(day, period, 'endTime', e.target.value)}
+                                className={`w-full rounded-lg p-2 border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-slate-300'}`} />
+                            </div>
+                            <div>
+                              <label htmlFor={`${idBase}-subject`} className="sr-only">Assunto ({period === 'manha' ? 'manhã' : 'tarde'}, dia {day})</label>
+                              <select id={`${idBase}-subject`} value={entry.subject}
+                                onChange={e => updateActivityEntry(day, period, 'subject', e.target.value)}
+                                className={`w-full rounded-lg p-2 border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-slate-300'}`}>
+                                <option value="">— assunto —</option>
+                                {activitySubjects.map(s => <option key={s} value={s}>{s}</option>)}
+                              </select>
+                            </div>
+                            <div>
+                              <label htmlFor={`${idBase}-desc`} className="sr-only">Atividades ({period === 'manha' ? 'manhã' : 'tarde'}, dia {day})</label>
+                              <textarea id={`${idBase}-desc`} rows={1} placeholder="Atividades..." value={entry.description}
+                                onChange={e => updateActivityEntry(day, period, 'description', e.target.value)}
+                                className={`w-full rounded-lg p-2 border text-sm resize-y ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-slate-300'}`} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const renderContent = () => {
     switch (currentPage) {
       case 'home': return renderHomePage();
       case 'reports': return renderReportsPage();
+      case 'activity': return activityReportsEnabled ? renderActivityReportPage() : renderHomePage();
       default: return renderHomePage();
     }
   };
@@ -1207,7 +1520,8 @@ const TimesheetControl = () => {
         <nav className="p-4 space-y-2">
           {[
             { id: 'home', label: 'Início', Icon: Home },
-            { id: 'reports', label: 'Relatórios', Icon: FileText }
+            { id: 'reports', label: 'Relatórios', Icon: FileText },
+            ...(activityReportsEnabled ? [{ id: 'activity', label: 'Relatório de Atividades', Icon: ClipboardList }] : [])
           ].map(({ id, label, Icon }) => (
             <button key={id}
               onClick={() => { setCurrentPage(id); setSidebarOpen(false); }}
@@ -1224,6 +1538,24 @@ const TimesheetControl = () => {
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg font-medium transition-colors ${darkMode ? 'hover:bg-gray-700 text-gray-300' : 'hover:bg-slate-100 text-slate-700'}`}>
             <Calculator size={20} /> Calculadoras
           </button>
+
+          <div className={`mt-4 pt-4 border-t ${darkMode ? 'border-gray-700' : 'border-slate-200'}`}>
+            <label className="flex items-center justify-between gap-3 px-4 py-2 cursor-pointer">
+              <span className={`flex items-center gap-2 text-sm font-medium ${darkMode ? 'text-gray-300' : 'text-slate-700'}`}>
+                <ClipboardList size={18} /> Relatório de Atividades
+              </span>
+              <span className="relative inline-flex flex-shrink-0">
+                <input type="checkbox" className="peer sr-only" checked={activityReportsEnabled}
+                  onChange={e => {
+                    setActivityReportsEnabled(e.target.checked);
+                    if (!e.target.checked && currentPage === 'activity') setCurrentPage('home');
+                  }} />
+                <span className={`w-10 h-6 rounded-full transition-colors peer-checked:bg-blue-600 ${darkMode ? 'bg-gray-600' : 'bg-slate-300'}`}></span>
+                <span className="absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4"></span>
+              </span>
+            </label>
+            <p className={`px-4 mt-1 text-xs ${darkMode ? 'text-gray-500' : 'text-slate-400'}`}>Recurso opcional — ative só se for usar.</p>
+          </div>
         </nav>
       </div>
 
@@ -1391,7 +1723,7 @@ const TimesheetControl = () => {
               <div className="min-w-0">
                 <h1 className="text-2xl font-black truncate">Controle de Ponto</h1>
                 <p className={`text-sm truncate ${darkMode ? 'text-gray-400' : 'text-slate-500'}`}>
-                  {currentPage === 'home' ? `Mês atual · ${entries.length} registro${entries.length !== 1 ? 's' : ''} no total` : 'Relatórios completos'} · Sincronizado
+                  {currentPage === 'home' ? `Mês atual · ${entries.length} registro${entries.length !== 1 ? 's' : ''} no total` : currentPage === 'activity' ? 'Relatório de Atividades' : 'Relatórios completos'} · Sincronizado
                 </p>
               </div>
             </div>
