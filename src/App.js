@@ -84,13 +84,19 @@ const isNationalHoliday = (dateStr) => {
 // (lançados sob a jornada antiga) não entram nessa conta.
 const WORK_SCHEDULE_40H_START_DATE = '2026-10-09';
 
-// Horas esperadas para uma data: 0 em fim de semana e feriado nacional. Nos
-// demais dias úteis, segue a regra vigente na própria data: 8h fixas a
-// partir de WORK_SCHEDULE_40H_START_DATE (jornada de 40h semanais), ou 9h de
-// segunda a quinta e 8h na sexta antes disso (jornada antiga de 44h).
+// 24/12 (véspera de Natal) é jornada reduzida de 5h sem intervalo de almoço,
+// todos os anos — a regra vale pelo dia/mês, não pelo ano.
+const isChristmasEve = (dateStr) => dateStr.slice(5) === '12-24';
+
+// Horas esperadas para uma data: 0 em fim de semana e feriado nacional; 5h
+// na véspera de Natal (24/12, sem almoço); nos demais dias úteis, segue a
+// regra vigente na própria data: 8h fixas a partir de
+// WORK_SCHEDULE_40H_START_DATE (jornada de 40h semanais), ou 9h de segunda a
+// quinta e 8h na sexta antes disso (jornada antiga de 44h).
 const getExpectedHoursForDay = (dateStr) => {
   const day = new Date(dateStr + 'T12:00:00').getDay();
   if (day === 0 || day === 6 || isNationalHoliday(dateStr)) return 0;
+  if (isChristmasEve(dateStr)) return 5;
   if (dateStr < WORK_SCHEDULE_40H_START_DATE) return day === 5 ? 8 : 9;
   return 8;
 };
@@ -391,7 +397,7 @@ const TimesheetControl = () => {
   // Para a tolerância CLT precisamos do horário "nominal" de entrada/saída.
   // Como o app não tem horário contratado fixo, usamos a própria marcação como
   // referência — mas descontamos variações ≤5min nas bordas de almoço.
-  const calculateHours = (entry, lunchOut, lunchIn, exit) => {
+  const calculateHours = (entry, lunchOut, lunchIn, exit, dateStr) => {
     if (!entry || !exit) return 0;
 
     const toMin = (t) => {
@@ -401,6 +407,8 @@ const TimesheetControl = () => {
 
     const entryMin = toMin(entry);
     const exitMin = toMin(exit);
+    // 24/12: jornada reduzida de 5h sem intervalo de almoço — não desconta 1h.
+    const noLunchDay = isChristmasEve(dateStr);
 
     let totalMinutes = 0;
 
@@ -418,19 +426,20 @@ const TimesheetControl = () => {
       // Tarde
       totalMinutes += exitMin - adjLunchIn;
     } else {
-      // Sem almoço registrado → desconta 1h automática
       let rawMinutes = exitMin - entryMin;
       if (rawMinutes < 0) rawMinutes += 1440;
-      totalMinutes = rawMinutes - 60;
+      // Sem almoço registrado → desconta 1h automática, exceto no dia sem almoço
+      totalMinutes = noLunchDay ? rawMinutes : rawMinutes - 60;
     }
 
     // Tolerância CLT na entrada e saída:
-    // Determina o horário "esperado" com base na jornada diária (8h, de
-    // uma semana de 40h), usando a própria entrada como âncora.
-    const expectedWorkHours = 8;
+    // Determina o horário "esperado" com base na jornada diária (8h, de uma
+    // semana de 40h — ou 5h sem almoço na véspera de Natal), usando a
+    // própria entrada como âncora.
+    const expectedWorkHours = noLunchDay ? 5 : 8;
     const lunchDuration = (lunchOut && lunchIn)
       ? (toMin(lunchIn) - toMin(lunchOut))
-      : 60;
+      : (noLunchDay ? 0 : 60);
     // Horário nominal de saída
     const nominalExit = entryMin + (expectedWorkHours * 60) + lunchDuration;
 
@@ -456,7 +465,8 @@ const TimesheetControl = () => {
     if (!entry) { setSuggestedExit({ exact: '', settle: '' }); return; }
     const [h, m] = entry.split(':').map(Number);
     const needed = getExpectedHoursForDay(date);
-    const exactMin = (h * 60 + m) + (needed * 60) + 60; // +1h de almoço padrão
+    const lunchMin = isChristmasEve(date) ? 0 : 60; // 24/12 não tem intervalo de almoço
+    const exactMin = (h * 60 + m) + (needed * 60) + lunchMin;
 
     // Saldo acumulado até agora (sem contar o registro de hoje, que ainda não
     // foi lançado): positivo = crédito de horas extras, negativo = débito.
@@ -481,7 +491,8 @@ const TimesheetControl = () => {
         currentEntry.entry,
         currentEntry.lunchOut,
         currentEntry.lunchIn,
-        currentEntry.exit
+        currentEntry.exit,
+        currentEntry.date
       );
       if (currentEntry.isHalfDay) worked = worked / 2;
     }
@@ -913,6 +924,9 @@ const TimesheetControl = () => {
                 onChange={e => setCurrentEntry({...currentEntry, date: e.target.value})} />
               {isNationalHoliday(currentEntry.date) && (
                 <p className={`text-xs font-bold mt-1 ${darkMode ? 'text-amber-400' : 'text-amber-600'}`}>🎉 Feriado nacional — não conta como hora esperada</p>
+              )}
+              {isChristmasEve(currentEntry.date) && (
+                <p className={`text-xs font-bold mt-1 ${darkMode ? 'text-amber-400' : 'text-amber-600'}`}>🎄 Véspera de Natal — jornada de 5h, sem intervalo de almoço</p>
               )}
             </div>
             {!currentEntry.isAbsence && !currentEntry.isDayOff && (
