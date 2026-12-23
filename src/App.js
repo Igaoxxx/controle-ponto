@@ -172,6 +172,7 @@ const TimesheetControl = () => {
 
   const [cloudDataLoaded, setCloudDataLoaded] = useState(false);
   const [localBackup, setLocalBackup] = useState(null);
+  const [showBackupReminder, setShowBackupReminder] = useState(false);
 
   // Detecta registros salvos localmente (versão anterior à sincronização com o Supabase)
   useEffect(() => {
@@ -192,6 +193,14 @@ const TimesheetControl = () => {
       console.error('Erro ao ler registros locais', e);
     }
   }, []);
+
+  // Lembrete mensal para baixar um backup dos registros (o banco não tem backup automático no plano gratuito)
+  useEffect(() => {
+    if (!cloudDataLoaded || !session || entries.length === 0) return;
+    const reminderKey = `backup_reminder_${session.user.id}`;
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    if (localStorage.getItem(reminderKey) !== currentMonth) setShowBackupReminder(true);
+  }, [cloudDataLoaded, session, entries.length]);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -689,6 +698,23 @@ const TimesheetControl = () => {
   const handleDismissLocalImport = () => {
     localStorage.setItem('supabase_migration_done', '1');
     setLocalBackup(null);
+  };
+
+  const dismissBackupReminder = () => {
+    if (session) localStorage.setItem(`backup_reminder_${session.user.id}`, new Date().toISOString().slice(0, 7));
+    setShowBackupReminder(false);
+  };
+
+  const handleExportBackup = () => {
+    const blob = new Blob(
+      [JSON.stringify({ exportedAt: new Date().toISOString(), hoursGoal, entries }, null, 2)],
+      { type: 'application/json' }
+    );
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `backup_ponto_${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    dismissBackupReminder();
   };
 
   const handleResetAccumulatedBalance = () => {
@@ -1759,6 +1785,9 @@ const TimesheetControl = () => {
               <button onClick={() => window.location.reload()} aria-label="Atualizar página" className={`p-2 rounded-full ${darkMode ? 'text-gray-300' : 'text-slate-400'}`}>
                 <RefreshCw size={20}/>
               </button>
+              <button onClick={handleExportBackup} aria-label="Baixar backup dos registros" title="Baixar backup dos registros" className={`p-2 rounded-full ${darkMode ? 'text-gray-300 hover:bg-gray-700' : 'text-slate-500 hover:bg-slate-100'}`}>
+                <Download size={20}/>
+              </button>
               <button onClick={() => { if(window.confirm('Isso vai apagar PERMANENTEMENTE todos os registros de ponto salvos nesta conta. Essa ação não pode ser desfeita. Deseja continuar?')) setEntries([]); }}
                 aria-label="Excluir todos os registros" title="Excluir todos os registros"
                 className={`p-2 rounded-full text-red-400 ${darkMode ? 'hover:bg-red-900/30' : 'hover:bg-red-50'}`}>
@@ -1781,6 +1810,22 @@ const TimesheetControl = () => {
                 </button>
                 <button onClick={handleDismissLocalImport} className={`px-3 py-1.5 rounded-lg border text-sm font-medium whitespace-nowrap ${darkMode ? 'border-amber-700' : 'border-amber-300'}`}>
                   Ignorar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {cloudDataLoaded && !localBackup && showBackupReminder && (
+            <div className={`p-4 rounded-2xl shadow-lg border flex flex-col md:flex-row items-start md:items-center justify-between gap-3 ${darkMode ? 'bg-blue-900/20 border-blue-800 text-blue-200' : 'bg-blue-50 border-blue-200 text-blue-800'}`}>
+              <p className="text-sm">
+                Lembrete mensal: baixe uma cópia dos seus registros. O banco de dados não tem backup automático no plano atual.
+              </p>
+              <div className="flex gap-2 flex-shrink-0">
+                <button onClick={handleExportBackup} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-bold whitespace-nowrap">
+                  Baixar backup agora
+                </button>
+                <button onClick={dismissBackupReminder} className={`px-3 py-1.5 rounded-lg border text-sm font-medium whitespace-nowrap ${darkMode ? 'border-blue-700' : 'border-blue-300'}`}>
+                  Lembrar mês que vem
                 </button>
               </div>
             </div>
