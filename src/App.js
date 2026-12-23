@@ -172,6 +172,8 @@ const TimesheetControl = () => {
 
   const [cloudDataLoaded, setCloudDataLoaded] = useState(false);
   const [localBackup, setLocalBackup] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [loadRetryCount, setLoadRetryCount] = useState(0);
   const [showBackupReminder, setShowBackupReminder] = useState(false);
 
   // Detecta registros salvos localmente (versão anterior à sincronização com o Supabase)
@@ -229,6 +231,7 @@ const TimesheetControl = () => {
         // agora gravaria o estado local (ainda vazio/desatualizado) por cima
         // dos dados reais no banco. Mantém isInitialLoad travado até uma
         // leitura bem-sucedida.
+        setLoadError(error.message || 'Erro desconhecido ao carregar seus dados.');
         setCloudDataLoaded(true);
         return;
       }
@@ -238,11 +241,12 @@ const TimesheetControl = () => {
         if (data.dark_mode !== null) setDarkMode(data.dark_mode);
         setActivityReportsEnabled(!!data.activity_reports_enabled);
       }
+      setLoadError(null);
       isInitialLoad.current = false;
       setCloudDataLoaded(true);
     };
     loadData();
-  }, [session]);
+  }, [session, loadRetryCount]);
 
   useEffect(() => {
     if (isInitialLoad.current || !session) return;
@@ -1798,6 +1802,18 @@ const TimesheetControl = () => {
               </button>
             </div>
           </div>
+
+          {loadError && (
+            <div className={`p-4 rounded-2xl shadow-lg border flex flex-col md:flex-row items-start md:items-center justify-between gap-3 ${darkMode ? 'bg-red-900/20 border-red-800 text-red-200' : 'bg-red-50 border-red-200 text-red-800'}`}>
+              <p className="text-sm">
+                <strong>Não foi possível carregar seus registros agora.</strong> Por segurança, nada foi salvo nem alterado — a tela abaixo pode estar incompleta ou vazia até a leitura funcionar.
+                <span className={`block mt-1 text-xs ${darkMode ? 'text-red-300' : 'text-red-600'}`}>Detalhe técnico: {loadError}</span>
+              </p>
+              <button onClick={() => setLoadRetryCount(c => c + 1)} className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-sm font-bold whitespace-nowrap flex-shrink-0">
+                Tentar novamente
+              </button>
+            </div>
+          )}
 
           {cloudDataLoaded && localBackup && (
             <div className={`p-4 rounded-2xl shadow-lg border flex flex-col md:flex-row items-start md:items-center justify-between gap-3 ${darkMode ? 'bg-amber-900/20 border-amber-800 text-amber-200' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
